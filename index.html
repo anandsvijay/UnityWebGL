@@ -125,6 +125,7 @@
         var inXRRaf = false;
         var lastSceneFbo = null;
         var lastSceneTex = null;
+        var lastFboTex = null;
         var lastSceneW = 0;
         var lastSceneH = 0;
         var copyProg = null;
@@ -146,6 +147,7 @@
             'out vec4 fragColor;\n' +
             'uniform sampler2D uTex;\n' +
             'void main() {\n' +
+            '  if (vUv.x > 0.80 && vUv.y < 0.12) { fragColor = vec4(1.0, 0.45, 0.0, 1.0); return; }\n' +
             '  vec4 c = texture(uTex, vUv);\n' +
             '  vec3 safeRgb = max(c.rgb, vec3(0.00001));\n' +
             '  vec3 srgb = mix(c.rgb * 12.92, pow(safeRgb, vec3(0.41666)) * 1.055 - vec3(0.055), step(vec3(0.0031308), c.rgb));\n' +
@@ -192,6 +194,8 @@
           copyOk: 0,
           copyErr: '-',
           texOk: 0,
+          fboTexOk: 0,
+          texMatch: '-',
           hits: 0,
           lastErr: ''
         };
@@ -235,6 +239,25 @@
                   lastSceneTex = t0;
                   diag.texOk = 1;
                 }
+                if (lastFboTex && t0) diag.texMatch = (lastFboTex === t0) ? 'YES' : 'NO';
+              } else if (curFbo && curFbo !== lastSceneFbo && diag.drawsToXR <= 45) {
+                var vpCur = origGetParam(gl.VIEWPORT);
+                if (vpCur[2] > 100 && vpCur[3] > 100) {
+                  lastSceneFbo = curFbo;
+                  try {
+                    var prevRead = origGetParam(gl.READ_FRAMEBUFFER_BINDING);
+                    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, curFbo);
+                    var objType = gl.getFramebufferAttachmentParameter(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
+                    if (objType === gl.TEXTURE) {
+                      var attObj = gl.getFramebufferAttachmentParameter(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+                      if (attObj) {
+                        lastFboTex = attObj;
+                        diag.fboTexOk = 1;
+                      }
+                    }
+                    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevRead);
+                  } catch (e) {}
+                }
               }
             }
             return ret;
@@ -245,7 +268,7 @@
           if (!diagEl) return;
           diagEl.textContent =
             'AR:' + diag.state + ' AA=' + diag.aaOpt + ' rAF=' + diag.raf + ' XR=' + diag.drawsToXR + ' hits=' + diag.hits + '\n' +
-            'tex=' + diag.texOk + ' copy=' + diag.copyOk + ' copyErr=' + diag.copyErr +
+            't0=' + diag.texOk + ' fboT=' + diag.fboTexOk + ' match=' + diag.texMatch + ' copy=' + diag.copyOk + ' err=' + diag.copyErr +
             (diag.lastErr ? '\n' + diag.lastErr : '');
         }
         setInterval(renderDiag, 250);
@@ -307,7 +330,8 @@
                     try {
                       var gl = window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.ctx;
                       var baseLayer = session.renderState && session.renderState.baseLayer;
-                      if (gl && baseLayer && baseLayer.framebuffer && lastSceneTex && ensureCopyShader(gl)) {
+                      var srcTex = lastFboTex || lastSceneTex;
+                      if (gl && baseLayer && baseLayer.framebuffer && srcTex && ensureCopyShader(gl)) {
                         var prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING || gl.FRAMEBUFFER_BINDING);
                         var prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
                         var prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
@@ -323,6 +347,7 @@
                         var prevCu = gl.getParameter(gl.CULL_FACE);
                         var prevCm = gl.getParameter(gl.COLOR_WRITEMASK);
 
+                        if (diag.copyOk === 14) gl.getError();
                         gl.bindFramebuffer(gl.FRAMEBUFFER, baseLayer.framebuffer);
                         gl.viewport(0, 0, baseLayer.framebufferWidth, baseLayer.framebufferHeight);
                         gl.disable(gl.SCISSOR_TEST);
@@ -334,7 +359,7 @@
                         gl.useProgram(copyProg);
                         gl.bindVertexArray(copyVao);
                         gl.bindSampler(0, null);
-                        gl.bindTexture(gl.TEXTURE_2D, lastSceneTex);
+                        gl.bindTexture(gl.TEXTURE_2D, srcTex);
                         gl.uniform1i(copyTexLoc, 0);
                         gl.drawArrays(gl.TRIANGLES, 0, 3);
                         diag.copyOk++;
