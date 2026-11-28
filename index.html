@@ -109,6 +109,10 @@
           lastGlErr: '-',
           xrSt: '-',
           otherSt: '-',
+          f60FboSt: '-',
+          f60Px: '-',
+          xrDrawState: '-',
+          greenErr: '-',
           onStartAR: 0,
           hitSrc: 0,
           hits: 0,
@@ -180,8 +184,39 @@
                 if (tag === 'XR') {
                   diag.drawsToXR++;
                   if (inXRRaf && diag.xrSt === '-') diag.xrSt = origCheckSt(DRAW_FB_TGT);
+                  if (inXRRaf && (diag.drawsToXR === 10 || diag.drawsToXR === 60)) {
+                    var scOn = origGetParam(gl.SCISSOR_TEST) ? 1 : 0;
+                    var scBox = origGetParam(gl.SCISSOR_BOX);
+                    var cm = origGetParam(gl.COLOR_WRITEMASK);
+                    var dt = origGetParam(gl.DEPTH_TEST) ? 1 : 0;
+                    var bl = origGetParam(gl.BLEND) ? 1 : 0;
+                    var cull = origGetParam(gl.CULL_FACE) ? 1 : 0;
+                    diag.xrDrawState = 'sc=' + scOn + '(' + scBox[0] + ',' + scBox[1] + ',' + scBox[2] + 'x' + scBox[3] + ') cm=' + cm.map(Number).join('') + ' dt=' + dt + ' bl=' + bl + ' cu=' + cull + ' n=' + arguments[1];
+                  }
                 } else if (tag === 'FBO') {
                   if (inXRRaf && diag.otherSt === '-') diag.otherSt = origCheckSt(DRAW_FB_TGT);
+                  if (inXRRaf && (diag.drawsToXR === 10 || diag.drawsToXR === 60)) {
+                    var stNow = origCheckSt(DRAW_FB_TGT);
+                    diag.f60FboSt = stNow;
+                    if (stNow === 36053) {
+                      try {
+                        var vp = origGetParam(gl.VIEWPORT);
+                        var prevRead = origGetParam(gl.READ_FRAMEBUFFER_BINDING);
+                        var curDraw = origGetParam(DRAW_FB_BIND);
+                        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, curDraw);
+                        var p1 = new Uint8Array(4), p2 = new Uint8Array(4), p3 = new Uint8Array(4);
+                        gl.readPixels(Math.floor(vp[2] * 0.5), Math.max(0, vp[3] - 80), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p1);
+                        gl.readPixels(Math.floor(vp[2] * 0.5), Math.floor(vp[3] * 0.5), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p2);
+                        gl.readPixels(Math.floor(vp[2] * 0.3), Math.min(vp[3] - 1, 120), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p3);
+                        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevRead);
+                        diag.f60Px = 'top(' + Array.from(p1).join(',') + ') mid(' + Array.from(p2).join(',') + ') bot(' + Array.from(p3).join(',') + ')';
+                      } catch (re) {
+                        diag.f60Px = 'readErr:' + re.message;
+                      }
+                    } else {
+                      diag.f60Px = 'incomplete(' + stNow + ')';
+                    }
+                  }
                 }
               }
               if (diag.state === 'active') {
@@ -203,10 +238,10 @@
             if (b && b.mainLoop) ml = b.mainLoop.method + '(' + b.mainLoop.timingMode + ')';
           } catch (e) {}
           diagEl.textContent =
-            'AR:' + diag.state + ' | ' + diag.blend + ' | rAF=' + diag.raf + ' | pose=' + diag.pose + ' | ml=' + ml + '\n' +
-            'FBO=' + diag.fbo + ' | vp=' + diag.lastVp + ' | st(XR=' + diag.xrSt + ',FBO=' + diag.otherSt + ')\n' +
-            'drawsXR=' + diag.drawsToXR + '/' + diag.totalDraws + ' outRaf=' + diag.drawsOutRaf + ' | hits=' + diag.hits + ' | errCnt=' + diag.errCnt + '\n' +
-            'E1: ' + diag.firstErr + '\n' +
+            'AR:' + diag.state + ' | rAF=' + diag.raf + ' | drawsXR=' + diag.drawsToXR + '/' + diag.totalDraws + ' | hits=' + diag.hits + '\n' +
+            'st(XR=' + diag.xrSt + ',FBO1=' + diag.otherSt + ',FBO40=' + diag.f60FboSt + ') errCnt=' + diag.errCnt + ' gSq=' + diag.greenErr + '\n' +
+            'XRDraw40: ' + diag.xrDrawState + '\n' +
+            'FBO40Px: ' + diag.f60Px + '\n' +
             'EL: ' + diag.lastGlErr +
             (diag.lastErr ? '\n' + diag.lastErr : '');
         }
@@ -284,7 +319,37 @@
                   }
                   inXRRaf = true;
                   try {
-                    return cb(time, frame);
+                    var res = cb(time, frame);
+                    // Probe 1: draw a solid 100x100 bright green square directly into XRWebGLLayer.framebuffer
+                    // to prove whether Android Chrome is compositing XRWebGLLayer at all.
+                    try {
+                      var gl = window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.ctx;
+                      var baseLayer = session.renderState && session.renderState.baseLayer;
+                      if (gl && baseLayer && baseLayer.framebuffer) {
+                        var prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING || gl.FRAMEBUFFER_BINDING);
+                        var prevScOn = gl.getParameter(gl.SCISSOR_TEST);
+                        var prevScBox = gl.getParameter(gl.SCISSOR_BOX);
+                        var prevCm = gl.getParameter(gl.COLOR_WRITEMASK);
+                        var prevCc = gl.getParameter(gl.COLOR_CLEAR_VALUE);
+                        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER || gl.FRAMEBUFFER, baseLayer.framebuffer);
+                        gl.enable(gl.SCISSOR_TEST);
+                        gl.scissor(40, 220, 120, 120);
+                        gl.colorMask(true, true, true, true);
+                        gl.clearColor(0.0, 1.0, 0.2, 1.0);
+                        gl.getError();
+                        gl.clear(gl.COLOR_BUFFER_BIT);
+                        var ge = gl.getError();
+                        if (diag.greenErr === '-' || ge) diag.greenErr = ge;
+                        gl.clearColor(prevCc[0], prevCc[1], prevCc[2], prevCc[3]);
+                        gl.colorMask(prevCm[0], prevCm[1], prevCm[2], prevCm[3]);
+                        gl.scissor(prevScBox[0], prevScBox[1], prevScBox[2], prevScBox[3]);
+                        if (!prevScOn) gl.disable(gl.SCISSOR_TEST);
+                        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER || gl.FRAMEBUFFER, prevDrawFb);
+                      }
+                    } catch (pe) {
+                      diag.greenErr = 'ex';
+                    }
+                    return res;
                   } finally {
                     inXRRaf = false;
                   }
