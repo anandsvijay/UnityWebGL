@@ -8,6 +8,60 @@
     <meta name="description" content="Unity WebXR AR Hit-Test Experience">
     <link rel="shortcut icon" href="TemplateData/favicon.ico">
     <link rel="stylesheet" href="TemplateData/style.css">
+    <style>
+      #unity-footer {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 12px;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 12px;
+        background: transparent;
+        pointer-events: none;
+        z-index: 20;
+      }
+      #unity-footer button {
+        pointer-events: auto;
+        float: none !important;
+        width: auto !important;
+        height: 44px !important;
+        padding: 0 22px;
+        border-radius: 22px;
+        font-family: system-ui, -apple-system, sans-serif;
+        font-size: 15px;
+        font-weight: 600;
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      }
+      #unity-webgl-logo, #unity-webxr-link, #unity-build-title {
+        display: none;
+      }
+      #xr-dom-overlay {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 9999;
+        display: none;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      #xr-diag-bar {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        right: 10px;
+        background: rgba(8, 12, 20, 0.82);
+        color: #7ef9ff;
+        border: 1px solid rgba(126, 249, 255, 0.35);
+        border-radius: 10px;
+        padding: 8px 10px;
+        font-size: 11px;
+        line-height: 1.35;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+    </style>
   </head>
   <body>
     <div id="unity-container">
@@ -21,13 +75,180 @@
         </div>
       </div>
       <div id="unity-footer">
-        <div id="unity-webgl-logo"></div>
-        <button id="entervr" value="Enter VR" disabled>VR</button>
-        <button id="enterar" value="Enter AR" disabled>AR</button>
-        <div id="unity-webxr-link">Using <a href="https://github.com/De-Panther/unity-webxr-export" target="_blank" title="WebXR Export">WebXR Export</a></div>
-        <div id="unity-build-title">UnityWebXR</div>
+        <button id="enterar" value="Enter AR" disabled>Enter AR</button>
+        <button id="entervr" value="Enter VR" disabled>Enter VR</button>
       </div>
     </div>
+
+    <!-- WebXR DOM Overlay for live on-device AR diagnostics (pointer-events: none so taps pass through to AR) -->
+    <div id="xr-dom-overlay">
+      <div id="xr-diag-bar">AR Diag initializing...</div>
+    </div>
+
+    <script>
+      // Live WebXR diagnostic hook (injects dom-overlay into immersive-ar so diagnostics stay visible on phone)
+      (function () {
+        var overlayEl = document.getElementById('xr-dom-overlay');
+        var diagEl = document.getElementById('xr-diag-bar');
+        var diag = {
+          state: 'idle',
+          blend: '-',
+          raf: 0,
+          pose: 'none',
+          views: '-',
+          fbo: '-',
+          canvas: '-',
+          drawsToXR: 0,
+          totalDraws: 0,
+          lastVp: '-',
+          glErr: 0,
+          onStartAR: 0,
+          hitSrc: 0,
+          hits: 0,
+          lastErr: ''
+        };
+
+        window.addEventListener('error', function (e) {
+          diag.lastErr = 'ERR: ' + (e.message || e);
+        });
+        window.addEventListener('unhandledrejection', function (e) {
+          diag.lastErr = 'REJ: ' + ((e.reason && (e.reason.message || e.reason)) || e);
+        });
+        var origConsoleErr = console.error.bind(console);
+        console.error = function () {
+          try { diag.lastErr = 'LOGERR: ' + Array.from(arguments).join(' ').slice(0, 140); } catch (e) {}
+          origConsoleErr.apply(console, arguments);
+        };
+
+        function hookGL(gl, xrLayer) {
+          if (!gl || gl.__xrDiagHooked) {
+            if (gl) gl.__xrDiagLayer = xrLayer;
+            return;
+          }
+          gl.__xrDiagHooked = true;
+          gl.__xrDiagLayer = xrLayer;
+          var origVp = gl.viewport.bind(gl);
+          gl.viewport = function (x, y, w, h) {
+            diag.lastVp = x + ',' + y + ',' + w + 'x' + h;
+            return origVp(x, y, w, h);
+          };
+          ['drawElements', 'drawArrays'].forEach(function (fn) {
+            var orig = gl[fn].bind(gl);
+            gl[fn] = function () {
+              var ret = orig.apply(gl, arguments);
+              diag.totalDraws++;
+              var layer = gl.__xrDiagLayer;
+              if (layer && layer.framebuffer) {
+                var bound = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING || gl.FRAMEBUFFER_BINDING);
+                if (bound === layer.framebuffer) {
+                  diag.drawsToXR++;
+                }
+              }
+              return ret;
+            };
+          });
+        }
+
+        function renderDiag() {
+          if (!diagEl) return;
+          var c = document.getElementById('unity-canvas');
+          if (c) diag.canvas = c.width + 'x' + c.height;
+          if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.ctx) {
+            var e = window.unityInstance.Module.ctx.getError();
+            if (e) diag.glErr = e;
+          }
+          diagEl.textContent =
+            'AR: ' + diag.state + ' | blend=' + diag.blend + ' | rAF=' + diag.raf + ' | pose=' + diag.pose + ' | views=' + diag.views + '\n' +
+            'FBO=' + diag.fbo + ' | canvas=' + diag.canvas + ' | vp=' + diag.lastVp + '\n' +
+            'OnStartAR=' + diag.onStartAR + ' | drawsXR=' + diag.drawsToXR + '/' + diag.totalDraws + ' | hitSrc=' + diag.hitSrc + ' | hits=' + diag.hits + ' | glErr=' + diag.glErr +
+            (diag.lastErr ? '\n' + diag.lastErr : '');
+        }
+        setInterval(renderDiag, 250);
+
+        if (navigator.xr && navigator.xr.requestSession) {
+          var origReq = navigator.xr.requestSession.bind(navigator.xr);
+          navigator.xr.requestSession = function (mode, opts) {
+            opts = opts ? Object.assign({}, opts) : {};
+            if (mode === 'immersive-ar' && overlayEl) {
+              var optFeat = Array.isArray(opts.optionalFeatures) ? opts.optionalFeatures.slice() : [];
+              if (optFeat.indexOf('dom-overlay') === -1) optFeat.push('dom-overlay');
+              opts.optionalFeatures = optFeat;
+              opts.domOverlay = { root: overlayEl };
+            }
+            diag.state = 'requesting(' + mode + ')';
+            return origReq(mode, opts).then(function (session) {
+              diag.state = 'active';
+              diag.blend = session.environmentBlendMode || 'unknown';
+              if (mode === 'immersive-ar' && overlayEl) {
+                overlayEl.style.display = 'block';
+              }
+              session.addEventListener('end', function () {
+                diag.state = 'ended';
+                if (overlayEl) overlayEl.style.display = 'none';
+              });
+
+              var origUpdateRS = session.updateRenderState.bind(session);
+              session.updateRenderState = function (st) {
+                if (st && st.baseLayer) {
+                  diag.fbo = st.baseLayer.framebufferWidth + 'x' + st.baseLayer.framebufferHeight + (st.baseLayer.framebuffer ? '(FBO)' : '(null)');
+                  if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.ctx) {
+                    hookGL(window.unityInstance.Module.ctx, st.baseLayer);
+                  }
+                }
+                return origUpdateRS(st);
+              };
+
+              if (session.requestHitTestSource) {
+                var origHTS = session.requestHitTestSource.bind(session);
+                session.requestHitTestSource = function (o) {
+                  return origHTS(o).then(function (src) {
+                    diag.hitSrc++;
+                    return src;
+                  });
+                };
+              }
+
+              var origRAF = session.requestAnimationFrame.bind(session);
+              session.requestAnimationFrame = function (cb) {
+                return origRAF(function (time, frame) {
+                  diag.raf++;
+                  if (frame && frame.getViewerPose && !frame.__diagWrapped) {
+                    frame.__diagWrapped = true;
+                    var origGVP = frame.getViewerPose.bind(frame);
+                    frame.getViewerPose = function (rs) {
+                      var p = origGVP(rs);
+                      diag.pose = p ? 'ok' : 'null';
+                      if (p && p.views) {
+                        diag.views = p.views.length + '(' + p.views.map(function (v) { return v.eye; }).join(',') + ')';
+                      }
+                      return p;
+                    };
+                    if (frame.getHitTestResults) {
+                      var origGHTR = frame.getHitTestResults.bind(frame);
+                      frame.getHitTestResults = function (src) {
+                        var res = origGHTR(src);
+                        if (res && res.length > 0) diag.hits++;
+                        return res;
+                      };
+                    }
+                  }
+                  if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.WebXR && window.unityInstance.Module.WebXR.isInXR) {
+                    diag.onStartAR = 1;
+                  }
+                  return cb(time, frame);
+                });
+              };
+              return session;
+            }).catch(function (err) {
+              diag.state = 'failed';
+              diag.lastErr = 'REQ_ERR: ' + (err && err.message || err);
+              throw err;
+            });
+          };
+        }
+      })();
+    </script>
+
     <script>
       var buildUrl = "Build";
       var loaderUrl = buildUrl + "/WebBuilds.loader.js";
@@ -48,7 +269,6 @@
       var progressBarFull = document.querySelector("#unity-progress-bar-full");
       var fullscreenButton = document.querySelector("#unity-fullscreen-button");
       var unityInstance = null;
-      
 
       loadingBar.style.display = "block";
 
@@ -59,6 +279,7 @@
           progressBarFull.style.width = 100 * progress + "%";
         }).then((instance) => {
           unityInstance = instance;
+          window.unityInstance = instance;
           loadingBar.style.display = "none";
           if (fullscreenButton)
           {
