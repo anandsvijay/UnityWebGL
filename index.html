@@ -90,6 +90,7 @@
       (function () {
         var overlayEl = document.getElementById('xr-dom-overlay');
         var diagEl = document.getElementById('xr-diag-bar');
+        var inXRRaf = false;
         var diag = {
           state: 'idle',
           blend: '-',
@@ -99,9 +100,15 @@
           fbo: '-',
           canvas: '-',
           drawsToXR: 0,
+          drawsOutRaf: 0,
           totalDraws: 0,
           lastVp: '-',
           glErr: 0,
+          errCnt: 0,
+          firstErr: '-',
+          lastGlErr: '-',
+          xrSt: '-',
+          otherSt: '-',
           onStartAR: 0,
           hitSrc: 0,
           hits: 0,
@@ -127,22 +134,59 @@
           }
           gl.__xrDiagHooked = true;
           gl.__xrDiagLayer = xrLayer;
+          var origGetErr = gl.getError.bind(gl);
+          var origCheckSt = gl.checkFramebufferStatus.bind(gl);
+          var origGetParam = gl.getParameter.bind(gl);
+          var DRAW_FB_BIND = gl.DRAW_FRAMEBUFFER_BINDING || gl.FRAMEBUFFER_BINDING;
+          var DRAW_FB_TGT = gl.DRAW_FRAMEBUFFER || gl.FRAMEBUFFER;
+
+          function tagBound() {
+            var layer = gl.__xrDiagLayer;
+            var bound = origGetParam(DRAW_FB_BIND);
+            if (bound === null) return 'null';
+            if (layer && bound === layer.framebuffer) return 'XR';
+            return 'FBO';
+          }
+
+          function recordErr(fnName, extra) {
+            var e = origGetErr();
+            if (!e) return;
+            diag.glErr = e;
+            diag.errCnt++;
+            var tag = tagBound();
+            var st = inXRRaf ? origCheckSt(DRAW_FB_TGT) : -1;
+            var msg = fnName + '@' + tag + ' e=' + e + ' st=' + st + ' raf=' + (inXRRaf ? 1 : 0) + ' f=' + diag.raf + (extra ? ' ' + extra : '');
+            if (diag.firstErr === '-') diag.firstErr = msg;
+            diag.lastGlErr = msg;
+          }
+
           var origVp = gl.viewport.bind(gl);
           gl.viewport = function (x, y, w, h) {
             diag.lastVp = x + ',' + y + ',' + w + 'x' + h;
             return origVp(x, y, w, h);
           };
-          ['drawElements', 'drawArrays'].forEach(function (fn) {
+
+          ['clear', 'drawElements', 'drawArrays', 'blitFramebuffer', 'invalidateFramebuffer', 'drawBuffers'].forEach(function (fn) {
+            if (!gl[fn]) return;
             var orig = gl[fn].bind(gl);
             gl[fn] = function () {
+              // Drain stale error before call only during active AR so attribution is exact
+              if (diag.state === 'active') origGetErr();
               var ret = orig.apply(gl, arguments);
-              diag.totalDraws++;
-              var layer = gl.__xrDiagLayer;
-              if (layer && layer.framebuffer) {
-                var bound = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING || gl.FRAMEBUFFER_BINDING);
-                if (bound === layer.framebuffer) {
+              if (fn === 'drawElements' || fn === 'drawArrays') {
+                diag.totalDraws++;
+                if (!inXRRaf && diag.state === 'active') diag.drawsOutRaf++;
+                var tag = tagBound();
+                if (tag === 'XR') {
                   diag.drawsToXR++;
+                  if (inXRRaf && diag.xrSt === '-') diag.xrSt = origCheckSt(DRAW_FB_TGT);
+                } else if (tag === 'FBO') {
+                  if (inXRRaf && diag.otherSt === '-') diag.otherSt = origCheckSt(DRAW_FB_TGT);
                 }
+              }
+              if (diag.state === 'active') {
+                var extra = (fn === 'drawElements' || fn === 'drawArrays') ? ('n=' + arguments[1]) : (fn === 'clear' ? ('m=' + arguments[0]) : '');
+                recordErr(fn, extra);
               }
               return ret;
             };
@@ -153,14 +197,17 @@
           if (!diagEl) return;
           var c = document.getElementById('unity-canvas');
           if (c) diag.canvas = c.width + 'x' + c.height;
-          if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.ctx) {
-            var e = window.unityInstance.Module.ctx.getError();
-            if (e) diag.glErr = e;
-          }
+          var ml = '-';
+          try {
+            var b = window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.WebXR && window.unityInstance.Module.WebXR.GetBrowserObject();
+            if (b && b.mainLoop) ml = b.mainLoop.method + '(' + b.mainLoop.timingMode + ')';
+          } catch (e) {}
           diagEl.textContent =
-            'AR: ' + diag.state + ' | blend=' + diag.blend + ' | rAF=' + diag.raf + ' | pose=' + diag.pose + ' | views=' + diag.views + '\n' +
-            'FBO=' + diag.fbo + ' | canvas=' + diag.canvas + ' | vp=' + diag.lastVp + '\n' +
-            'OnStartAR=' + diag.onStartAR + ' | drawsXR=' + diag.drawsToXR + '/' + diag.totalDraws + ' | hitSrc=' + diag.hitSrc + ' | hits=' + diag.hits + ' | glErr=' + diag.glErr +
+            'AR:' + diag.state + ' | ' + diag.blend + ' | rAF=' + diag.raf + ' | pose=' + diag.pose + ' | ml=' + ml + '\n' +
+            'FBO=' + diag.fbo + ' | vp=' + diag.lastVp + ' | st(XR=' + diag.xrSt + ',FBO=' + diag.otherSt + ')\n' +
+            'drawsXR=' + diag.drawsToXR + '/' + diag.totalDraws + ' outRaf=' + diag.drawsOutRaf + ' | hits=' + diag.hits + ' | errCnt=' + diag.errCnt + '\n' +
+            'E1: ' + diag.firstErr + '\n' +
+            'EL: ' + diag.lastGlErr +
             (diag.lastErr ? '\n' + diag.lastErr : '');
         }
         setInterval(renderDiag, 250);
@@ -235,7 +282,12 @@
                   if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.WebXR && window.unityInstance.Module.WebXR.isInXR) {
                     diag.onStartAR = 1;
                   }
-                  return cb(time, frame);
+                  inXRRaf = true;
+                  try {
+                    return cb(time, frame);
+                  } finally {
+                    inXRRaf = false;
+                  }
                 });
               };
               return session;
