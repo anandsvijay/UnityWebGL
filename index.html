@@ -38,29 +38,6 @@
       #unity-webgl-logo, #unity-webxr-link, #unity-build-title {
         display: none;
       }
-      #xr-dom-overlay {
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-        z-index: 9999;
-        display: none;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      }
-      #xr-diag-bar {
-        position: absolute;
-        top: 10px;
-        left: 10px;
-        right: 10px;
-        background: rgba(8, 12, 20, 0.82);
-        color: #7ef9ff;
-        border: 1px solid rgba(126, 249, 255, 0.35);
-        border-radius: 10px;
-        padding: 8px 10px;
-        font-size: 11px;
-        line-height: 1.35;
-        white-space: pre-wrap;
-        word-break: break-word;
-      }
     </style>
   </head>
   <body>
@@ -77,19 +54,12 @@
       <div id="unity-footer">
         <button id="enterar" value="Enter AR" disabled>Enter AR</button>
         <button id="entervr" value="Enter VR" disabled>Enter VR</button>
-        <button id="toggleaa" type="button" style="background:#334155;">ST: OFF</button>
       </div>
     </div>
 
-    <!-- WebXR DOM Overlay for live on-device AR diagnostics (pointer-events: none so taps pass through to AR) -->
-    <div id="xr-dom-overlay">
-      <div id="xr-diag-bar">AR Diag initializing...</div>
-    </div>
-
     <script>
-      // Live WebXR diagnostic + clean Linear-FBO-to-XR present test
+      // WebXR spec expects premultiplied alpha for XRWebGLLayer compositing on Android Chrome.
       (function () {
-        // Force premultipliedAlpha: true on WebGL2 context (required by WebXR spec for XRWebGLLayer compositing)
         var origGetCtx = HTMLCanvasElement.prototype.getContext;
         HTMLCanvasElement.prototype.getContext = function (type, attrs) {
           if ((type === 'webgl2' || type === 'webgl') && attrs) {
@@ -97,307 +67,6 @@
           }
           return origGetCtx.call(this, type, attrs);
         };
-
-        var overlayEl = document.getElementById('xr-dom-overlay');
-        var diagEl = document.getElementById('xr-diag-bar');
-        var aaBtn = document.getElementById('toggleaa');
-        var forceNoStencil = true;
-        if (aaBtn) {
-          aaBtn.style.background = '#0ea5e9';
-          aaBtn.addEventListener('click', function () {
-            forceNoStencil = !forceNoStencil;
-            aaBtn.textContent = forceNoStencil ? 'ST: OFF' : 'ST: ON';
-            aaBtn.style.background = forceNoStencil ? '#0ea5e9' : '#334155';
-          });
-        }
-        if (window.XRWebGLLayer) {
-          var OrigXRWebGLLayer = window.XRWebGLLayer;
-          window.XRWebGLLayer = function (session, ctx, opts) {
-            var o = opts ? Object.assign({}, opts) : {};
-            if (forceNoStencil) o.stencil = false;
-            diag.aaOpt = 'st=' + o.stencil;
-            return new OrigXRWebGLLayer(session, ctx, o);
-          };
-          window.XRWebGLLayer.prototype = OrigXRWebGLLayer.prototype;
-          if (OrigXRWebGLLayer.getNativeFramebufferScaleFactor) {
-            window.XRWebGLLayer.getNativeFramebufferScaleFactor = OrigXRWebGLLayer.getNativeFramebufferScaleFactor.bind(OrigXRWebGLLayer);
-          }
-        }
-        var inXRRaf = false;
-        var lastSceneFbo = null;
-        var lastSceneTex = null;
-        var lastFboTex = null;
-        var lastSceneW = 0;
-        var lastSceneH = 0;
-        var copyProg = null;
-        var copyVao = null;
-        var copyTexLoc = null;
-
-        function ensureCopyShader(gl) {
-          if (copyProg) return true;
-          var vsSrc = '#version 300 es\n' +
-            'out vec2 vUv;\n' +
-            'void main() {\n' +
-            '  vec2 p = vec2((gl_VertexID == 1) ? 3.0 : -1.0, (gl_VertexID == 2) ? 3.0 : -1.0);\n' +
-            '  vUv = p * 0.5 + 0.5;\n' +
-            '  gl_Position = vec4(p, 0.0, 1.0);\n' +
-            '}\n';
-          var fsSrc = '#version 300 es\n' +
-            'precision mediump float;\n' +
-            'in vec2 vUv;\n' +
-            'out vec4 fragColor;\n' +
-            'uniform sampler2D uTex;\n' +
-            'void main() {\n' +
-            '  if (vUv.x > 0.80 && vUv.y < 0.12) { fragColor = vec4(1.0, 0.45, 0.0, 1.0); return; }\n' +
-            '  vec4 c = texture(uTex, vUv);\n' +
-            '  vec3 safeRgb = max(c.rgb, vec3(0.00001));\n' +
-            '  vec3 srgb = mix(c.rgb * 12.92, pow(safeRgb, vec3(0.41666)) * 1.055 - vec3(0.055), step(vec3(0.0031308), c.rgb));\n' +
-            '  fragColor = vec4(srgb * c.a, c.a);\n' +
-            '}\n';
-          function compile(type, src) {
-            var sh = gl.createShader(type);
-            gl.shaderSource(sh, src);
-            gl.compileShader(sh);
-            if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-              diag.lastErr = 'SH_ERR: ' + gl.getShaderInfoLog(sh);
-              return null;
-            }
-            return sh;
-          }
-          var vs = compile(gl.VERTEX_SHADER, vsSrc);
-          var fs = compile(gl.FRAGMENT_SHADER, fsSrc);
-          if (!vs || !fs) return false;
-          var p = gl.createProgram();
-          gl.attachShader(p, vs);
-          gl.attachShader(p, fs);
-          gl.linkProgram(p);
-          if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-            diag.lastErr = 'LINK_ERR: ' + gl.getProgramInfoLog(p);
-            return false;
-          }
-          copyProg = p;
-          copyTexLoc = gl.getUniformLocation(p, 'uTex');
-          copyVao = gl.createVertexArray();
-          return true;
-        }
-
-        var diag = {
-          state: 'idle',
-          blend: '-',
-          aaOpt: '-',
-          raf: 0,
-          pose: 'none',
-          views: '-',
-          fbo: '-',
-          canvas: '-',
-          drawsToXR: 0,
-          totalDraws: 0,
-          copyOk: 0,
-          copyErr: '-',
-          texOk: 0,
-          fboTexOk: 0,
-          texMatch: '-',
-          hits: 0,
-          lastErr: ''
-        };
-
-        window.addEventListener('error', function (e) {
-          diag.lastErr = 'ERR: ' + (e.message || e);
-        });
-        window.addEventListener('unhandledrejection', function (e) {
-          diag.lastErr = 'REJ: ' + ((e.reason && (e.reason.message || e.reason)) || e);
-        });
-        var origConsoleErr = console.error.bind(console);
-        console.error = function () {
-          try { diag.lastErr = 'LOGERR: ' + Array.from(arguments).join(' ').slice(0, 140); } catch (e) {}
-          origConsoleErr.apply(console, arguments);
-        };
-
-        function hookGL(gl, xrLayer) {
-          if (!gl || gl.__xrDiagHooked) {
-            if (gl) gl.__xrDiagLayer = xrLayer;
-            return;
-          }
-          gl.__xrDiagHooked = true;
-          gl.__xrDiagLayer = xrLayer;
-          var origGetParam = gl.getParameter.bind(gl);
-          var DRAW_FB_BIND = gl.DRAW_FRAMEBUFFER_BINDING || gl.FRAMEBUFFER_BINDING;
-
-          var origDrawElem = gl.drawElements.bind(gl);
-          gl.drawElements = function () {
-            var ret = origDrawElem.apply(gl, arguments);
-            diag.totalDraws++;
-            if (inXRRaf && diag.state === 'active') {
-              var layer = gl.__xrDiagLayer;
-              var curFbo = origGetParam(DRAW_FB_BIND);
-              if (layer && curFbo === layer.framebuffer) {
-                diag.drawsToXR++;
-                var prevAct = origGetParam(gl.ACTIVE_TEXTURE);
-                gl.activeTexture(gl.TEXTURE0);
-                var t0 = origGetParam(gl.TEXTURE_BINDING_2D);
-                gl.activeTexture(prevAct);
-                if (t0) {
-                  lastSceneTex = t0;
-                  diag.texOk = 1;
-                }
-                if (lastFboTex && t0) diag.texMatch = (lastFboTex === t0) ? 'YES' : 'NO';
-              } else if (curFbo && curFbo !== lastSceneFbo && diag.drawsToXR <= 45) {
-                var vpCur = origGetParam(gl.VIEWPORT);
-                if (vpCur[2] > 100 && vpCur[3] > 100) {
-                  lastSceneFbo = curFbo;
-                  try {
-                    var prevRead = origGetParam(gl.READ_FRAMEBUFFER_BINDING);
-                    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, curFbo);
-                    var objType = gl.getFramebufferAttachmentParameter(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE);
-                    if (objType === gl.TEXTURE) {
-                      var attObj = gl.getFramebufferAttachmentParameter(gl.READ_FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
-                      if (attObj) {
-                        lastFboTex = attObj;
-                        diag.fboTexOk = 1;
-                      }
-                    }
-                    gl.bindFramebuffer(gl.READ_FRAMEBUFFER, prevRead);
-                  } catch (e) {}
-                }
-              }
-            }
-            return ret;
-          };
-        }
-
-        function renderDiag() {
-          if (!diagEl) return;
-          diagEl.textContent =
-            'v2 AR:' + diag.state + ' ' + diag.aaOpt + ' rAF=' + diag.raf + ' XR=' + diag.drawsToXR + ' hits=' + diag.hits + '\n' +
-            't0=' + diag.texOk + ' fboT=' + diag.fboTexOk + ' match=' + diag.texMatch + ' copy=' + diag.copyOk + ' eDraw=' + diag.copyErr +
-            (diag.lastErr ? '\n' + diag.lastErr : '');
-        }
-        setInterval(renderDiag, 250);
-
-        if (navigator.xr && navigator.xr.requestSession) {
-          var origReq = navigator.xr.requestSession.bind(navigator.xr);
-          navigator.xr.requestSession = function (mode, opts) {
-            opts = opts ? Object.assign({}, opts) : {};
-            if (mode === 'immersive-ar' && overlayEl) {
-              var optFeat = Array.isArray(opts.optionalFeatures) ? opts.optionalFeatures.slice() : [];
-              if (optFeat.indexOf('dom-overlay') === -1) optFeat.push('dom-overlay');
-              opts.optionalFeatures = optFeat;
-              opts.domOverlay = { root: overlayEl };
-            }
-            diag.state = 'requesting(' + mode + ')';
-            return origReq(mode, opts).then(function (session) {
-              diag.state = 'active';
-              diag.blend = session.environmentBlendMode || 'unknown';
-              lastSceneFbo = null;
-              lastSceneTex = null;
-              diag.texOk = 0;
-              if (mode === 'immersive-ar' && overlayEl) {
-                overlayEl.style.display = 'block';
-              }
-              session.addEventListener('end', function () {
-                diag.state = 'ended';
-                if (overlayEl) overlayEl.style.display = 'none';
-              });
-
-              var origUpdateRS = session.updateRenderState.bind(session);
-              session.updateRenderState = function (st) {
-                if (st && st.baseLayer) {
-                  diag.fbo = st.baseLayer.framebufferWidth + 'x' + st.baseLayer.framebufferHeight;
-                  if (window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.ctx) {
-                    hookGL(window.unityInstance.Module.ctx, st.baseLayer);
-                  }
-                }
-                return origUpdateRS(st);
-              };
-
-              var origRAF = session.requestAnimationFrame.bind(session);
-              session.requestAnimationFrame = function (cb) {
-                return origRAF(function (time, frame) {
-                  diag.raf++;
-                  if (frame && frame.getHitTestResults && !frame.__diagWrapped) {
-                    frame.__diagWrapped = true;
-                    var origGHTR = frame.getHitTestResults.bind(frame);
-                    frame.getHitTestResults = function (src) {
-                      var res = origGHTR(src);
-                      if (res && res.length > 0) diag.hits++;
-                      return res;
-                    };
-                  }
-                  inXRRaf = true;
-                  try {
-                    var res = cb(time, frame);
-                    // Cleanly present Unity's Linear Offscreen FBO texture onto XRWebGLLayer.framebuffer
-                    // with safe Linear->sRGB and premultiplied alpha (zero per-frame getError stalls!)
-                    try {
-                      var gl = window.unityInstance && window.unityInstance.Module && window.unityInstance.Module.ctx;
-                      var baseLayer = session.renderState && session.renderState.baseLayer;
-                      var srcTex = lastFboTex || lastSceneTex;
-                      if (gl && baseLayer && baseLayer.framebuffer && srcTex && ensureCopyShader(gl)) {
-                        var prevDrawFb = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING || gl.FRAMEBUFFER_BINDING);
-                        var prevProg = gl.getParameter(gl.CURRENT_PROGRAM);
-                        var prevVao = gl.getParameter(gl.VERTEX_ARRAY_BINDING);
-                        var prevActTex = gl.getParameter(gl.ACTIVE_TEXTURE);
-                        gl.activeTexture(gl.TEXTURE0);
-                        var prevTex0 = gl.getParameter(gl.TEXTURE_BINDING_2D);
-                        var prevSamp0 = gl.getParameter(gl.SAMPLER_BINDING);
-                        var prevVp = gl.getParameter(gl.VIEWPORT);
-                        var prevScOn = gl.getParameter(gl.SCISSOR_TEST);
-                        var prevDt = gl.getParameter(gl.DEPTH_TEST);
-                        var prevSt = gl.getParameter(gl.STENCIL_TEST);
-                        var prevBl = gl.getParameter(gl.BLEND);
-                        var prevCu = gl.getParameter(gl.CULL_FACE);
-                        var prevCm = gl.getParameter(gl.COLOR_WRITEMASK);
-
-                        if (diag.copyOk === 14) gl.getError();
-                        gl.bindFramebuffer(gl.FRAMEBUFFER, baseLayer.framebuffer);
-                        gl.viewport(0, 0, baseLayer.framebufferWidth, baseLayer.framebufferHeight);
-                        gl.disable(gl.SCISSOR_TEST);
-                        gl.disable(gl.DEPTH_TEST);
-                        gl.disable(gl.STENCIL_TEST);
-                        gl.disable(gl.BLEND);
-                        gl.disable(gl.CULL_FACE);
-                        gl.colorMask(true, true, true, true);
-                        gl.useProgram(copyProg);
-                        gl.bindVertexArray(copyVao);
-                        gl.bindSampler(0, null);
-                        gl.bindTexture(gl.TEXTURE_2D, srcTex);
-                        gl.uniform1i(copyTexLoc, 0);
-                        if (diag.copyOk === 14) gl.getError();
-                        gl.drawArrays(gl.TRIANGLES, 0, 3);
-                        diag.copyOk++;
-                        if (diag.copyOk === 15) diag.copyErr = gl.getError();
-
-                        gl.bindTexture(gl.TEXTURE_2D, prevTex0);
-                        gl.bindSampler(0, prevSamp0);
-                        gl.activeTexture(prevActTex);
-                        gl.bindVertexArray(prevVao);
-                        gl.useProgram(prevProg);
-                        gl.colorMask(prevCm[0], prevCm[1], prevCm[2], prevCm[3]);
-                        if (prevCu) gl.enable(gl.CULL_FACE);
-                        if (prevBl) gl.enable(gl.BLEND);
-                        if (prevSt) gl.enable(gl.STENCIL_TEST);
-                        if (prevDt) gl.enable(gl.DEPTH_TEST);
-                        if (prevScOn) gl.enable(gl.SCISSOR_TEST);
-                        gl.viewport(prevVp[0], prevVp[1], prevVp[2], prevVp[3]);
-                        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER || gl.FRAMEBUFFER, prevDrawFb);
-                      }
-                    } catch (pe) {
-                      diag.lastErr = 'COPY_EX: ' + pe.message;
-                    }
-                    return res;
-                  } finally {
-                    inXRRaf = false;
-                  }
-                });
-              };
-              return session;
-            }).catch(function (err) {
-              diag.state = 'failed';
-              diag.lastErr = 'REQ_ERR: ' + (err && err.message || err);
-              throw err;
-            });
-          };
-        }
       })();
     </script>
 
@@ -421,6 +90,7 @@
       var progressBarFull = document.querySelector("#unity-progress-bar-full");
       var fullscreenButton = document.querySelector("#unity-fullscreen-button");
       var unityInstance = null;
+      
 
       loadingBar.style.display = "block";
 
@@ -431,7 +101,6 @@
           progressBarFull.style.width = 100 * progress + "%";
         }).then((instance) => {
           unityInstance = instance;
-          window.unityInstance = instance;
           loadingBar.style.display = "none";
           if (fullscreenButton)
           {
