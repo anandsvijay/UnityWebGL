@@ -77,7 +77,7 @@
       <div id="unity-footer">
         <button id="enterar" value="Enter AR" disabled>Enter AR</button>
         <button id="entervr" value="Enter VR" disabled>Enter VR</button>
-        <button id="toggleaa" type="button" style="background:#334155;">AA: ON</button>
+        <button id="toggleaa" type="button" style="background:#334155;">ST: OFF</button>
       </div>
     </div>
 
@@ -101,20 +101,21 @@
         var overlayEl = document.getElementById('xr-dom-overlay');
         var diagEl = document.getElementById('xr-diag-bar');
         var aaBtn = document.getElementById('toggleaa');
-        var forceAAFalse = false;
+        var forceNoStencil = true;
         if (aaBtn) {
+          aaBtn.style.background = '#0ea5e9';
           aaBtn.addEventListener('click', function () {
-            forceAAFalse = !forceAAFalse;
-            aaBtn.textContent = forceAAFalse ? 'AA: OFF' : 'AA: ON';
-            aaBtn.style.background = forceAAFalse ? '#0ea5e9' : '#334155';
+            forceNoStencil = !forceNoStencil;
+            aaBtn.textContent = forceNoStencil ? 'ST: OFF' : 'ST: ON';
+            aaBtn.style.background = forceNoStencil ? '#0ea5e9' : '#334155';
           });
         }
         if (window.XRWebGLLayer) {
           var OrigXRWebGLLayer = window.XRWebGLLayer;
           window.XRWebGLLayer = function (session, ctx, opts) {
             var o = opts ? Object.assign({}, opts) : {};
-            if (forceAAFalse) o.antialias = false;
-            diag.aaOpt = String(o.antialias);
+            if (forceNoStencil) o.stencil = false;
+            diag.aaOpt = 'st=' + o.stencil;
             return new OrigXRWebGLLayer(session, ctx, o);
           };
           window.XRWebGLLayer.prototype = OrigXRWebGLLayer.prototype;
@@ -267,8 +268,8 @@
         function renderDiag() {
           if (!diagEl) return;
           diagEl.textContent =
-            'AR:' + diag.state + ' AA=' + diag.aaOpt + ' rAF=' + diag.raf + ' XR=' + diag.drawsToXR + ' hits=' + diag.hits + '\n' +
-            't0=' + diag.texOk + ' fboT=' + diag.fboTexOk + ' match=' + diag.texMatch + ' copy=' + diag.copyOk + ' err=' + diag.copyErr +
+            'v2 AR:' + diag.state + ' ' + diag.aaOpt + ' rAF=' + diag.raf + ' XR=' + diag.drawsToXR + ' hits=' + diag.hits + '\n' +
+            't0=' + diag.texOk + ' fboT=' + diag.fboTexOk + ' match=' + diag.texMatch + ' copy=' + diag.copyOk + ' eDraw=' + diag.copyErr +
             (diag.lastErr ? '\n' + diag.lastErr : '');
         }
         setInterval(renderDiag, 250);
@@ -361,6 +362,7 @@
                         gl.bindSampler(0, null);
                         gl.bindTexture(gl.TEXTURE_2D, srcTex);
                         gl.uniform1i(copyTexLoc, 0);
+                        if (diag.copyOk === 14) gl.getError();
                         gl.drawArrays(gl.TRIANGLES, 0, 3);
                         diag.copyOk++;
                         if (diag.copyOk === 15) diag.copyErr = gl.getError();
