@@ -1,135 +1,392 @@
 <!DOCTYPE html>
+<!-- This product includes the XR Engine software developed by Niantic Spatial, Inc. Copyright © 2026 Niantic Spatial, Inc. All rights reserved. License: https://github.com/8thwall/engine/blob/main/LICENSE -->
 <html lang="en-us">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <title>Unity WebGL Player | UnityWebXR</title>
-    <meta name="description" content="Unity WebXR AR Hit-Test Experience">
-    <link rel="shortcut icon" href="TemplateData/favicon.ico">
+    <title>UnityWebXR</title>
+    <meta name="description" content="Unity 6 WebAR Experience">
+    <link rel="icon" type="image/svg+xml" href="TemplateData/favicon.svg">
     <link rel="stylesheet" href="TemplateData/style.css">
-    <style>
-      #unity-footer {
-        position: fixed;
-        left: 0;
-        right: 0;
-        bottom: 12px;
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        gap: 12px;
-        background: transparent;
-        pointer-events: none;
-        z-index: 20;
-      }
-      #unity-footer button {
-        pointer-events: auto;
-        float: none !important;
-        width: auto !important;
-        height: 44px !important;
-        padding: 0 22px;
-        border-radius: 22px;
-        font-family: system-ui, -apple-system, sans-serif;
-        font-size: 15px;
-        font-weight: 600;
-        color: #ffffff;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-      }
-      #unity-webgl-logo, #unity-webxr-link, #unity-build-title {
-        display: none;
-      }
-    </style>
   </head>
   <body>
+    <!-- Live camera feed canvas used on iOS Safari (8th Wall free SLAM fallback); hidden on Android WebXR -->
+    <canvas id="webar-camerafeed"></canvas>
+
     <div id="unity-container">
-      <div id="unity-canvas-container" style="width: 100%; height: 100%;">
-        <canvas id="unity-canvas" style="width: 100%; height: 100%;"></canvas>
+      <div id="unity-canvas-container">
+        <canvas id="unity-canvas"></canvas>
       </div>
-      <div id="unity-loading-bar">
-        <div id="unity-logo"></div>
-        <div id="unity-progress-bar-empty">
-          <div id="unity-progress-bar-full"></div>
+    </div>
+
+    <!-- Replaceable Loading Screen (customize logo, text, and colors in TemplateData/) -->
+    <div id="webar-loading" class="webar-screen" role="status" aria-live="polite">
+      <div class="webar-card">
+        <img class="webar-logo" src="TemplateData/logo.svg" alt="Logo">
+        <h1 class="webar-title">UnityWebXR</h1>
+        <p class="webar-subtitle">Loading AR experience...</p>
+        <div class="webar-progress-track">
+          <div id="webar-progress-fill" class="webar-progress-fill"></div>
         </div>
+        <p id="webar-progress-text" class="webar-progress-label">0%</p>
       </div>
-      <div id="unity-footer">
-        <button id="enterar" value="Enter AR" disabled>Enter AR</button>
-        <button id="entervr" value="Enter VR" disabled>Enter VR</button>
+    </div>
+
+    <!-- Clean Pre-AR & Post-AR Landing Screen (only Start AR button; Unity UI is hidden outside AR) -->
+    <div id="webar-landing" class="webar-screen is-hidden">
+      <div class="webar-card">
+        <img class="webar-logo" src="TemplateData/logo.svg" alt="Logo">
+        <h1 class="webar-title">UnityWebXR</h1>
+        <p class="webar-subtitle">Point your camera at a flat surface to place and interact with 3D objects.</p>
+        <button id="enterar" class="webar-start-btn" type="button" disabled>Start AR</button>
+        <p id="webar-unsupported" class="webar-notice">WebAR is not supported on this browser. Please open this page on an Android (Chrome) or iOS 16.4+ (Safari) phone.</p>
       </div>
     </div>
 
     <script>
-      // WebXR spec expects premultiplied alpha for XRWebGLLayer compositing on Android Chrome.
+      // WebXR spec expects premultiplied alpha for XRWebGLLayer compositing on Android Chrome,
+      // and alpha: true allows Unity's canvas to composite transparently over #webar-camerafeed on iOS Safari.
       (function () {
         var origGetCtx = HTMLCanvasElement.prototype.getContext;
         HTMLCanvasElement.prototype.getContext = function (type, attrs) {
-          if ((type === 'webgl2' || type === 'webgl') && attrs) {
-            attrs = Object.assign({}, attrs, { premultipliedAlpha: true });
+          if (this && this.id === 'unity-canvas' && (type === 'webgl2' || type === 'webgl')) {
+            attrs = Object.assign({}, attrs || {}, {
+              alpha: true,
+              premultipliedAlpha: true,
+              antialias: false,
+              powerPreference: 'high-performance'
+            });
           }
           return origGetCtx.call(this, type, attrs);
         };
+
+        // Hide the landing overlay whenever a native WebXR immersive-ar session is active and restore it on exit.
+        if (navigator.xr && navigator.xr.requestSession) {
+          var origRequestSession = navigator.xr.requestSession.bind(navigator.xr);
+          navigator.xr.requestSession = function (mode, options) {
+            return origRequestSession(mode, options).then(function (session) {
+              var landing = document.getElementById('webar-landing');
+              if (mode === 'immersive-ar' && landing) {
+                landing.classList.add('is-hidden');
+                session.addEventListener('end', function () {
+                  landing.classList.remove('is-hidden');
+                });
+              }
+              return session;
+            }).catch(function (err) {
+              var notice = document.getElementById('webar-unsupported');
+              if (notice) {
+                notice.textContent = 'Could not start WebXR AR: ' + ((err && err.message) || err);
+                notice.classList.add('is-visible');
+              }
+              throw err;
+            });
+          };
+        }
       })();
     </script>
 
     <script>
       var buildUrl = "Build";
-      var loaderUrl = buildUrl + "/WebBuilds.loader.js";
+      var loaderUrl = buildUrl + "/testWebAR.loader.js";
       var config = {
-        dataUrl: buildUrl + "/WebBuilds.data.unityweb",
-        frameworkUrl: buildUrl + "/WebBuilds.framework.js.unityweb",
-        codeUrl: buildUrl + "/WebBuilds.wasm.unityweb",
+        dataUrl: buildUrl + "/testWebAR.data.unityweb",
+        frameworkUrl: buildUrl + "/testWebAR.framework.js.unityweb",
+        codeUrl: buildUrl + "/testWebAR.wasm.unityweb",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "DefaultCompany",
         productName: "UnityWebXR",
         productVersion: "0.1.0",
       };
 
-      var container = document.querySelector("#unity-container");
-      var canvas = document.querySelector("#unity-canvas");
-      var canvasContainer = document.querySelector("#unity-canvas-container");
-      var loadingBar = document.querySelector("#unity-loading-bar");
-      var progressBarFull = document.querySelector("#unity-progress-bar-full");
-      var fullscreenButton = document.querySelector("#unity-fullscreen-button");
+      var IS_IOS_DEVICE = /iP(hone|ad|od)/i.test(navigator.userAgent || "") ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+      if (IS_IOS_DEVICE) {
+        // Cap Unity's backing resolution on iOS Safari so it does not render at full 3x Retina (~3.6M px)
+        // on top of the live SLAM camera canvas. Keeps UI crisp while cutting GPU/compositor load ~6x.
+        config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
+      }
+
+      var IOS_SLAM_ENABLED = "true" !== "false";
+      var IOS_SLAM_SCRIPT_URL = "https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1/dist/xr.js";
+      var START_BTN_LABEL = "Start AR";
+
+      var canvas = document.getElementById("unity-canvas");
+      var cameraCanvas = document.getElementById("webar-camerafeed");
+      var loadingScreen = document.getElementById("webar-loading");
+      var landingScreen = document.getElementById("webar-landing");
+      var progressFill = document.getElementById("webar-progress-fill");
+      var progressText = document.getElementById("webar-progress-text");
+      var startARButton = document.getElementById("enterar");
+      var unsupportedNotice = document.getElementById("webar-unsupported");
       var unityInstance = null;
+      var nativeWebXRARSupported = null;
+      var slamScriptPromise = null;
+      var slamRunning = false;
       
 
-      loadingBar.style.display = "block";
+
+      function isIOSOrMobileCameraBrowser() {
+        var ua = navigator.userAgent || "";
+        var isIOS = /iP(hone|ad|od)/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+        var isMobile = isIOS || /Android|Mobile/i.test(ua);
+        var hasCameraApi = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function");
+        return IOS_SLAM_ENABLED && isMobile && hasCameraApi;
+      }
+
+      function useExternalSlamFallback() {
+        return nativeWebXRARSupported !== true && isIOSOrMobileCameraBrowser();
+      }
+
+      function showNotice(msg) {
+        if (!unsupportedNotice) return;
+        if (msg) unsupportedNotice.textContent = msg;
+        unsupportedNotice.classList.add("is-visible");
+      }
+
+      function hideNotice() {
+        if (unsupportedNotice) unsupportedNotice.classList.remove("is-visible");
+      }
+
+      function updateARButtonState() {
+        if (!unityInstance) return;
+        if (nativeWebXRARSupported === true) {
+          startARButton.disabled = false;
+          startARButton.textContent = START_BTN_LABEL;
+          hideNotice();
+        } else if (nativeWebXRARSupported === false) {
+          if (isIOSOrMobileCameraBrowser()) {
+            startARButton.disabled = false;
+            startARButton.textContent = START_BTN_LABEL;
+            hideNotice();
+          } else {
+            startARButton.disabled = true;
+            showNotice();
+          }
+        }
+      }
+
+      function syncCameraCanvasSize() {
+        if (!cameraCanvas) return;
+        // 1x CSS resolution matches the mobile camera feed without wasting 4x-9x Safari compositor bandwidth,
+        // and using clientWidth/clientHeight keeps exact 1:1 aspect ratio alignment with #unity-canvas.
+        var cssW = cameraCanvas.clientWidth || window.innerWidth || 1;
+        var cssH = cameraCanvas.clientHeight || window.innerHeight || 1;
+        var w = Math.max(1, Math.round(cssW));
+        var h = Math.max(1, Math.round(cssH));
+        if (cameraCanvas.width !== w || cameraCanvas.height !== h) {
+          cameraCanvas.width = w;
+          cameraCanvas.height = h;
+        }
+      }
+
+      function onViewportResize() {
+        if (slamRunning) syncCameraCanvasSize();
+      }
+      window.addEventListener("resize", onViewportResize);
+      window.addEventListener("orientationchange", onViewportResize);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", onViewportResize);
+      }
+
+      function loadSlamEngine() {
+        if (window.XR8) return Promise.resolve(window.XR8);
+        if (slamScriptPromise) return slamScriptPromise;
+
+        slamScriptPromise = new Promise(function (resolve, reject) {
+          var resolved = false;
+          function onReady() {
+            if (resolved) return;
+            if (window.XR8) {
+              resolved = true;
+              window.removeEventListener("xrloaded", onReady);
+              resolve(window.XR8);
+            }
+          }
+          window.addEventListener("xrloaded", onReady);
+
+          var s = document.createElement("script");
+          s.src = IOS_SLAM_SCRIPT_URL;
+          s.async = true;
+          s.crossOrigin = "anonymous";
+          s.setAttribute("data-preload-chunks", "slam");
+          s.onload = function () {
+            if (window.XR8) onReady();
+          };
+          s.onerror = function () {
+            if (!resolved) {
+              slamScriptPromise = null;
+              reject(new Error("Failed to load iOS SLAM engine script."));
+            }
+          };
+          document.head.appendChild(s);
+        });
+        return slamScriptPromise;
+      }
+
+      function stopExternalSlamAR() {
+        slamRunning = false;
+        try {
+          if (window.XR8) {
+            window.XR8.stop();
+            if (typeof window.XR8.clearCameraPipelineModules === "function") {
+              window.XR8.clearCameraPipelineModules();
+            }
+          }
+        } catch (e) {}
+
+        var ext = unityInstance && unityInstance.Module && unityInstance.Module.WebARExternal;
+        if (ext && typeof ext.setActive === "function") {
+          ext.setActive(false);
+        }
+
+        document.body.classList.remove("webar-external-ar");
+        landingScreen.classList.remove("is-hidden");
+        startARButton.disabled = false;
+        startARButton.textContent = START_BTN_LABEL;
+      }
+
+      function startExternalSlamAR() {
+        if (slamRunning) return;
+        hideNotice();
+        startARButton.disabled = true;
+        startARButton.textContent = "Starting AR...";
+
+        // Request iOS 13+ IMU motion permissions synchronously inside the user tap gesture
+        var permPromises = [];
+        try {
+          if (typeof DeviceOrientationEvent !== "undefined" && typeof DeviceOrientationEvent.requestPermission === "function") {
+            permPromises.push(DeviceOrientationEvent.requestPermission().catch(function () { return "denied"; }));
+          }
+          if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
+            permPromises.push(DeviceMotionEvent.requestPermission().catch(function () { return "denied"; }));
+          }
+        } catch (e) {}
+
+        Promise.all(permPromises).then(function () {
+          return loadSlamEngine();
+        }).then(function (XR8) {
+          var ext = unityInstance && unityInstance.Module && unityInstance.Module.WebARExternal;
+          if (!ext || typeof ext.writeFrame !== "function") {
+            throw new Error("Unity ExternalARTrackingBridge is not initialized in this scene.");
+          }
+          ext.stop = stopExternalSlamAR;
+
+          syncCameraCanvasSize();
+          document.body.classList.add("webar-external-ar");
+
+          if (typeof XR8.clearCameraPipelineModules === "function") {
+            XR8.clearCameraPipelineModules();
+          }
+
+          if (XR8.XrController && typeof XR8.XrController.configure === "function") {
+            XR8.XrController.configure({
+              disableWorldTracking: false,
+              scale: "responsive"
+            });
+          }
+
+          var unityBridgeModule = {
+            name: "meridian-unity-webar-bridge",
+            onStart: function () {
+              slamRunning = true;
+              syncCameraCanvasSize();
+              if (XR8.XrController && typeof XR8.XrController.updateCameraProjectionMatrix === "function") {
+                XR8.XrController.updateCameraProjectionMatrix({
+                  origin: { x: 0, y: 1.4, z: 0 },
+                  facing: { w: 1, x: 0, y: 0, z: 0 },
+                  nearClip: 0.05,
+                  farClip: 100
+                });
+              }
+              ext.setActive(true);
+              landingScreen.classList.add("is-hidden");
+            },
+            onCanvasSizeChange: function () {
+              if (slamRunning) syncCameraCanvasSize();
+            },
+            onUpdate: function (args) {
+              if (!slamRunning || !args || !args.processCpuResult) return;
+              var reality = args.processCpuResult.reality;
+              if (!reality) return;
+
+              // Floor hit-testing is computed directly against the y = 0 SLAM ground plane inside Unity's
+              // ExternalARTrackingBridge on the exact same camera pose (zero WASM hitTest overhead and zero
+              // depth/size jumping from sparse FEATURE_POINT fallbacks).
+              ext.writeFrame(
+                reality.intrinsics,
+                reality.position,
+                reality.rotation,
+                false,
+                null,
+                null,
+                true
+              );
+            },
+            onException: function (error) {
+              stopExternalSlamAR();
+              showNotice("Could not start iOS AR camera: " + ((error && error.message) || error));
+            }
+          };
+
+          XR8.addCameraPipelineModules([
+            XR8.GlTextureRenderer.pipelineModule(),
+            XR8.XrController.pipelineModule(),
+            unityBridgeModule
+          ]);
+
+          var runConfig = { canvas: cameraCanvas, webgl2: true };
+          if (XR8.XrConfig && typeof XR8.XrConfig.device === "function") {
+            runConfig.allowedDevices = XR8.XrConfig.device().ANY;
+          }
+          if (XR8.XrConfig && typeof XR8.XrConfig.camera === "function") {
+            runConfig.cameraConfig = { direction: XR8.XrConfig.camera().BACK };
+          }
+          XR8.run(runConfig);
+        }).catch(function (err) {
+          stopExternalSlamAR();
+          showNotice("Could not start iOS AR: " + ((err && err.message) || err));
+        });
+      }
+
+      document.addEventListener("onARSupportedCheck", function (event) {
+        nativeWebXRARSupported = !!(event && event.detail && event.detail.supported);
+        updateARButtonState();
+      }, false);
+
+      startARButton.addEventListener("click", function () {
+        if (!unityInstance) return;
+        if (nativeWebXRARSupported === true && unityInstance.Module && unityInstance.Module.WebXR) {
+          unityInstance.Module.WebXR.toggleAR();
+        } else if (useExternalSlamFallback()) {
+          startExternalSlamAR();
+        }
+      }, false);
 
       var script = document.createElement("script");
       script.src = loaderUrl;
-      script.onload = () => {
-        createUnityInstance(canvas, config, (progress) => {
-          progressBarFull.style.width = 100 * progress + "%";
-        }).then((instance) => {
+      script.onload = function () {
+        createUnityInstance(canvas, config, function (progress) {
+          var pct = Math.round(progress * 100);
+          progressFill.style.width = pct + "%";
+          progressText.textContent = pct + "%";
+        }).then(function (instance) {
           unityInstance = instance;
-          loadingBar.style.display = "none";
-          if (fullscreenButton)
-          {
-            fullscreenButton.onclick = () => {
-              unityInstance.SetFullscreen(1);
-            };
+          loadingScreen.classList.add("is-hidden");
+          landingScreen.classList.remove("is-hidden");
+
+          // If onARSupportedCheck hasn't fired yet on a non-WebXR mobile browser (e.g. iOS Safari),
+          // enable the fallback button immediately after a brief check.
+          if (nativeWebXRARSupported === null && typeof navigator.xr === "undefined") {
+            nativeWebXRARSupported = false;
           }
-        }).catch((message) => {
-          alert(message);
+          updateARButtonState();
+        }).catch(function (message) {
+          progressText.textContent = "Failed to load: " + message;
         });
       };
       document.body.appendChild(script);
-
-      let enterARButton = document.getElementById('enterar');
-      let enterVRButton = document.getElementById('entervr');
-
-      document.addEventListener('onARSupportedCheck', function (event) {
-        enterARButton.disabled = !event.detail.supported;
-      }, false);
-      document.addEventListener('onVRSupportedCheck', function (event) {
-        enterVRButton.disabled = !event.detail.supported;
-      }, false);
-
-      enterARButton.addEventListener('click', function (event) {
-        unityInstance.Module.WebXR.toggleAR();
-      }, false);
-      enterVRButton.addEventListener('click', function (event) {
-        unityInstance.Module.WebXR.toggleVR();
-      }, false);
     </script>
   </body>
 </html>
