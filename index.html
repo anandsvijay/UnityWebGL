@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="TemplateData/style.css">
   </head>
   <body>
-    <!-- Live camera feed canvas used on iOS Safari (8th Wall free SLAM fallback); hidden on Android WebXR -->
+    <!-- Live camera feed canvas used on iOS Safari and older/non-ARCore Android devices (8th Wall free SLAM fallback); hidden during native WebXR -->
     <canvas id="webar-camerafeed"></canvas>
 
     <div id="unity-container">
@@ -40,7 +40,7 @@
         <h1 class="webar-title">UnityWebXR</h1>
         <p class="webar-subtitle">Point your camera at a flat surface to place and interact with 3D objects.</p>
         <button id="enterar" class="webar-start-btn" type="button" disabled>Start AR</button>
-        <p id="webar-unsupported" class="webar-notice">WebAR is not supported on this browser. Please open this page on an Android (Chrome) or iOS 16.4+ (Safari) phone.</p>
+        <p id="webar-unsupported" class="webar-notice">WebAR is not supported on this browser. Please open this page over HTTPS on a mobile browser (Android or iOS 16.4+).</p>
       </div>
     </div>
 
@@ -62,23 +62,77 @@
         };
 
         // Hide the landing overlay whenever a native WebXR immersive-ar session is active and restore it on exit.
+        // If native WebXR fails to open or lacks hit-test support on an older/non-ARCore Android device,
+        // automatically fall back to the free browser SLAM engine (8th Wall) without requiring an app/ARCore install.
         if (navigator.xr && navigator.xr.requestSession) {
           var origRequestSession = navigator.xr.requestSession.bind(navigator.xr);
           navigator.xr.requestSession = function (mode, options) {
             return origRequestSession(mode, options).then(function (session) {
               var landing = document.getElementById('webar-landing');
-              if (mode === 'immersive-ar' && landing) {
-                landing.classList.add('is-hidden');
-                session.addEventListener('end', function () {
-                  landing.classList.remove('is-hidden');
-                });
+              if (mode === 'immersive-ar') {
+                var fallingBackToSlam = false;
+                var triggerFallback = function (reasonErr) {
+                  if (fallingBackToSlam) return;
+                  fallingBackToSlam = true;
+                  var launchFallback = function () {
+                    setTimeout(function () {
+                      if (typeof window.__webarTrySlamFallback === 'function') {
+                        window.__webarTrySlamFallback(reasonErr);
+                      }
+                    }, 0);
+                  };
+                  try {
+                    var endPromise = session.end();
+                    if (endPromise && typeof endPromise.then === 'function') {
+                      endPromise.then(launchFallback, launchFallback);
+                    } else {
+                      launchFallback();
+                    }
+                  } catch (e) {
+                    launchFallback();
+                  }
+                };
+
+                // Older Android Chrome builds (e.g. Chrome 79-80) may open immersive-ar without WebXR hit-test.
+                if (typeof session.requestHitTestSource !== 'function') {
+                  triggerFallback(new Error('WebXR hit-test is not supported on this browser.'));
+                  return session;
+                }
+
+                var origReqHit = session.requestHitTestSource.bind(session);
+                session.requestHitTestSource = function (hitOptions) {
+                  return origReqHit(hitOptions).catch(function (hitErr) {
+                    if (typeof window.__webarCanUseSlamFallback === 'function' && window.__webarCanUseSlamFallback()) {
+                      triggerFallback(hitErr);
+                    }
+                    throw hitErr;
+                  });
+                };
+
+                if (landing) {
+                  landing.classList.add('is-hidden');
+                  session.addEventListener('end', function () {
+                    if (!fallingBackToSlam) {
+                      landing.classList.remove('is-hidden');
+                    }
+                  });
+                }
               }
               return session;
             }).catch(function (err) {
-              var notice = document.getElementById('webar-unsupported');
-              if (notice) {
-                notice.textContent = 'Could not start WebXR AR: ' + ((err && err.message) || err);
-                notice.classList.add('is-visible');
+              if (mode === 'immersive-ar') {
+                // Let webxr.jspre's catch handler resume Unity's mainLoop first, then switch seamlessly to SLAM fallback.
+                setTimeout(function () {
+                  if (typeof window.__webarTrySlamFallback === 'function') {
+                    window.__webarTrySlamFallback(err);
+                  } else {
+                    var notice = document.getElementById('webar-unsupported');
+                    if (notice) {
+                      notice.textContent = 'Could not start WebXR AR: ' + ((err && err.message) || err);
+                      notice.classList.add('is-visible');
+                    }
+                  }
+                }, 0);
               }
               throw err;
             });
@@ -89,27 +143,30 @@
 
     <script>
       var buildUrl = "Build";
-      var loaderUrl = buildUrl + "/testWebAR.loader.js";
+      var loaderUrl = buildUrl + "/WebBuilds.loader.js";
       var config = {
-        dataUrl: buildUrl + "/testWebAR.data.unityweb",
-        frameworkUrl: buildUrl + "/testWebAR.framework.js.unityweb",
-        codeUrl: buildUrl + "/testWebAR.wasm.unityweb",
+        dataUrl: buildUrl + "/WebBuilds.data.unityweb",
+        frameworkUrl: buildUrl + "/WebBuilds.framework.js.unityweb",
+        codeUrl: buildUrl + "/WebBuilds.wasm.unityweb",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "DefaultCompany",
         productName: "UnityWebXR",
         productVersion: "0.1.0",
       };
 
-      var IS_IOS_DEVICE = /iP(hone|ad|od)/i.test(navigator.userAgent || "") ||
+      var UA = navigator.userAgent || "";
+      var IS_IOS_DEVICE = /iP(hone|ad|od)/i.test(UA) ||
         (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-      if (IS_IOS_DEVICE) {
-        // Cap Unity's backing resolution on iOS Safari so it does not render at full 3x Retina (~3.6M px)
-        // on top of the live SLAM camera canvas. Keeps UI crisp while cutting GPU/compositor load ~6x.
+      var IS_MOBILE_DEVICE = IS_IOS_DEVICE || /Android|Mobile|Silk|Kindle/i.test(UA);
+      if (IS_MOBILE_DEVICE) {
+        // Cap Unity's non-XR backing resolution on mobile (iOS Safari & older/non-ARCore Android SLAM fallback)
+        // so Unity does not render at full 3x Retina/QHD on top of the live camera canvas.
+        // Modern Android Chrome native WebXR is unaffected (uses XRWebGLLayer + FramebufferScaleFactor).
         config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 1.25);
       }
 
-      var IOS_SLAM_ENABLED = "true" !== "false";
-      var IOS_SLAM_SCRIPT_URL = "https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1/dist/xr.js";
+      var SLAM_FALLBACK_ENABLED = "true" !== "false";
+      var SLAM_SCRIPT_URL = "https://cdn.jsdelivr.net/npm/@8thwall/engine-binary@1/dist/xr.js";
       var START_BTN_LABEL = "Start AR";
 
       var canvas = document.getElementById("unity-canvas");
@@ -127,17 +184,29 @@
       
 
 
-      function isIOSOrMobileCameraBrowser() {
-        var ua = navigator.userAgent || "";
-        var isIOS = /iP(hone|ad|od)/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-        var isMobile = isIOS || /Android|Mobile/i.test(ua);
+      function isMobileCameraBrowser() {
         var hasCameraApi = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function");
-        return IOS_SLAM_ENABLED && isMobile && hasCameraApi;
+        return SLAM_FALLBACK_ENABLED && IS_MOBILE_DEVICE && hasCameraApi;
       }
 
       function useExternalSlamFallback() {
-        return nativeWebXRARSupported !== true && isIOSOrMobileCameraBrowser();
+        return nativeWebXRARSupported !== true && isMobileCameraBrowser();
       }
+
+      window.__webarCanUseSlamFallback = isMobileCameraBrowser;
+      window.__webarTrySlamFallback = function (err) {
+        if (isMobileCameraBrowser() && unityInstance) {
+          nativeWebXRARSupported = false;
+          if (!slamRunning) {
+            startExternalSlamAR();
+          }
+          return;
+        }
+        startARButton.disabled = false;
+        startARButton.textContent = START_BTN_LABEL;
+        landingScreen.classList.remove("is-hidden");
+        showNotice("Could not start WebXR AR: " + ((err && err.message) || err));
+      };
 
       function showNotice(msg) {
         if (!unsupportedNotice) return;
@@ -156,13 +225,17 @@
           startARButton.textContent = START_BTN_LABEL;
           hideNotice();
         } else if (nativeWebXRARSupported === false) {
-          if (isIOSOrMobileCameraBrowser()) {
+          if (isMobileCameraBrowser()) {
             startARButton.disabled = false;
             startARButton.textContent = START_BTN_LABEL;
             hideNotice();
           } else {
             startARButton.disabled = true;
-            showNotice();
+            if (IS_MOBILE_DEVICE && !window.isSecureContext) {
+              showNotice("WebAR requires HTTPS. Please open this page over https://.");
+            } else {
+              showNotice();
+            }
           }
         }
       }
@@ -207,7 +280,7 @@
           window.addEventListener("xrloaded", onReady);
 
           var s = document.createElement("script");
-          s.src = IOS_SLAM_SCRIPT_URL;
+          s.src = SLAM_SCRIPT_URL;
           s.async = true;
           s.crossOrigin = "anonymous";
           s.setAttribute("data-preload-chunks", "slam");
@@ -217,7 +290,7 @@
           s.onerror = function () {
             if (!resolved) {
               slamScriptPromise = null;
-              reject(new Error("Failed to load iOS SLAM engine script."));
+              reject(new Error("Failed to load WebAR SLAM engine script."));
             }
           };
           document.head.appendChild(s);
@@ -288,7 +361,7 @@
           }
 
           var unityBridgeModule = {
-            name: "meridian-unity-webar-bridge",
+            name: "pixelease-unity-webar-bridge",
             onStart: function () {
               slamRunning = true;
               syncCameraCanvasSize();
@@ -326,7 +399,7 @@
             },
             onException: function (error) {
               stopExternalSlamAR();
-              showNotice("Could not start iOS AR camera: " + ((error && error.message) || error));
+              showNotice("Could not start WebAR camera: " + ((error && error.message) || error));
             }
           };
 
@@ -336,7 +409,9 @@
             unityBridgeModule
           ]);
 
-          var runConfig = { canvas: cameraCanvas, webgl2: true };
+          // Omit forced webgl2 on #webar-camerafeed so older Android GPUs (Mali/Adreno) can safely run
+          // the camera quad alongside Unity's WebGL2 context without hitting dual-WebGL2 context limits.
+          var runConfig = { canvas: cameraCanvas };
           if (XR8.XrConfig && typeof XR8.XrConfig.device === "function") {
             runConfig.allowedDevices = XR8.XrConfig.device().ANY;
           }
@@ -346,8 +421,33 @@
           XR8.run(runConfig);
         }).catch(function (err) {
           stopExternalSlamAR();
-          showNotice("Could not start iOS AR: " + ((err && err.message) || err));
+          showNotice("Could not start WebAR: " + ((err && err.message) || err));
         });
+      }
+
+      function probeNativeWebXRARSupport() {
+        if (nativeWebXRARSupported !== null) return;
+        if (!navigator.xr || typeof navigator.xr.isSessionSupported !== "function") {
+          nativeWebXRARSupported = false;
+          updateARButtonState();
+          return;
+        }
+        try {
+          navigator.xr.isSessionSupported("immersive-ar").then(function (supported) {
+            if (nativeWebXRARSupported === null) {
+              nativeWebXRARSupported = !!supported;
+              updateARButtonState();
+            }
+          }).catch(function () {
+            if (nativeWebXRARSupported === null) {
+              nativeWebXRARSupported = false;
+              updateARButtonState();
+            }
+          });
+        } catch (e) {
+          nativeWebXRARSupported = false;
+          updateARButtonState();
+        }
       }
 
       document.addEventListener("onARSupportedCheck", function (event) {
@@ -376,12 +476,16 @@
           loadingScreen.classList.add("is-hidden");
           landingScreen.classList.remove("is-hidden");
 
-          // If onARSupportedCheck hasn't fired yet on a non-WebXR mobile browser (e.g. iOS Safari),
-          // enable the fallback button immediately after a brief check.
-          if (nativeWebXRARSupported === null && typeof navigator.xr === "undefined") {
-            nativeWebXRARSupported = false;
-          }
+          // Actively probe native WebXR AR support (covers iOS Safari, older Android browsers, and
+          // in-app WebViews where onARSupportedCheck may not fire or navigator.xr rejects/hangs).
+          probeNativeWebXRARSupport();
           updateARButtonState();
+          setTimeout(function () {
+            if (nativeWebXRARSupported === null) {
+              nativeWebXRARSupported = false;
+              updateARButtonState();
+            }
+          }, 1500);
         }).catch(function (message) {
           progressText.textContent = "Failed to load: " + message;
         });
