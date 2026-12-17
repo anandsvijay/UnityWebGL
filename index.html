@@ -5,7 +5,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <title>UnityWebXR</title>
+    <title>Test project</title>
     <meta name="description" content="Unity 6 WebAR Experience">
     <link rel="icon" type="image/svg+xml" href="TemplateData/favicon.svg">
     <link rel="stylesheet" href="TemplateData/style.css">
@@ -24,7 +24,7 @@
     <div id="webar-loading" class="webar-screen" role="status" aria-live="polite">
       <div class="webar-card">
         <img class="webar-logo" src="TemplateData/logo.svg" alt="Logo">
-        <h1 class="webar-title">UnityWebXR</h1>
+        <h1 class="webar-title">Test project</h1>
         <p class="webar-subtitle">Loading AR experience...</p>
         <div class="webar-progress-track">
           <div id="webar-progress-fill" class="webar-progress-fill"></div>
@@ -37,7 +37,7 @@
     <div id="webar-landing" class="webar-screen is-hidden">
       <div class="webar-card">
         <img class="webar-logo" src="TemplateData/logo.svg" alt="Logo">
-        <h1 class="webar-title">UnityWebXR</h1>
+        <h1 class="webar-title">Test project</h1>
         <p class="webar-subtitle">Point your camera at a flat surface to place and interact with 3D objects.</p>
         <button id="enterar" class="webar-start-btn" type="button" disabled>Start AR</button>
         <p id="webar-unsupported" class="webar-notice">WebAR is not supported on this browser. Please open this page over HTTPS on a mobile browser (Android or iOS 16.4+).</p>
@@ -150,7 +150,7 @@
         codeUrl: buildUrl + "/WebBuilds.wasm.unityweb",
         streamingAssetsUrl: "StreamingAssets",
         companyName: "DefaultCompany",
-        productName: "UnityWebXR",
+        productName: "Test project",
         productVersion: "0.1.0",
       };
 
@@ -186,7 +186,7 @@
 
       function isMobileCameraBrowser() {
         var hasCameraApi = !!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === "function");
-        return SLAM_FALLBACK_ENABLED && IS_MOBILE_DEVICE && hasCameraApi;
+        return SLAM_FALLBACK_ENABLED && !!SLAM_SCRIPT_URL && IS_MOBILE_DEVICE && hasCameraApi;
       }
 
       function useExternalSlamFallback() {
